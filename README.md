@@ -64,6 +64,8 @@ git clone https://github.com/yonglanws/astrbot_plugin_signin.git
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `sign_in_command` | string | `签到` | 签到触发指令 |
+| `image_quality` | int | `90` | 图片质量（1-100），越大越清晰、体积越大 |
+| `image_max_kb` | int | `300` | 图片大小上限（KB），发送前二次压缩的目标上限 |
 | `history_keep_days` | int | `365` | 签到历史保留天数 |
 
 在 AstrBot WebUI 插件设置页面直接修改后重载即可。

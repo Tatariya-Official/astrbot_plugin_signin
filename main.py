@@ -771,6 +771,14 @@ class MyPlugin(Star):
 
         # 后台清理任务移至 initialize()，避免同步 __init__ 内启动游离线程
         self.history_keep_days = int(self.config.get('history_keep_days', 365) or 365)
+        try:
+            self.image_quality = max(1, min(100, int(self.config.get('image_quality', 90) or 90)))
+        except (TypeError, ValueError):
+            self.image_quality = 90
+        try:
+            self.image_max_kb = max(10, int(self.config.get('image_max_kb', 300) or 300))
+        except (TypeError, ValueError):
+            self.image_max_kb = 300
         self._stop_event = threading.Event()
         self._bg_tasks: set[asyncio.Task] = set()
 
@@ -795,7 +803,10 @@ class MyPlugin(Star):
         self._load_images_base64()
         self._load_character_metadata()
 
-        logger.info(f"📝 插件配置已加载 - 签到指令: {self.config.get('sign_in_command', '签到')}")
+        logger.info(
+            f"📝 插件配置已加载 - 签到指令: {self.config.get('sign_in_command', '签到')} | "
+            f"图片质量: {getattr(self, 'image_quality', 90)} | 图片上限: {getattr(self, 'image_max_kb', 300)}KB"
+        )
 
     async def initialize(self):
         """异步初始化：在事件循环就绪后安排一次性每日清理，受 terminate() 控制。"""
@@ -1924,7 +1935,7 @@ class MyPlugin(Star):
         ui_settings = self.config.get('ui_settings', {})
 
         options = {
-            "quality": 90,
+            "quality": getattr(self, "image_quality", 90),
             "device_scale_factor_level": "high",
             "full_page": True,
             "omit_background": False,
@@ -1972,7 +1983,7 @@ class MyPlugin(Star):
             url = await self.html_render(TMPL, render_data, options=options)
 
             # 二次压缩：移出事件循环，避免同步 Pillow 压缩阻塞整个机器人
-            url = await asyncio.to_thread(self._recompress_image_url, url, 300)
+            url = await asyncio.to_thread(self._recompress_image_url, url, getattr(self, "image_max_kb", 300))
 
             yield event.image_result(url)
 

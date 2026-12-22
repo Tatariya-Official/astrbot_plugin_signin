@@ -5,6 +5,18 @@
         "hint": "用户发送此消息触发签到功能",
         "default": "签到"
     },
+    "image_quality": {
+        "description": "图片质量（1-100）",
+        "type": "int",
+        "hint": "签到卡片 JPEG 渲染质量，数值越大越清晰、体积越大，建议 80-90",
+        "default": 90
+    },
+    "image_max_kb": {
+        "description": "图片大小上限（KB）",
+        "type": "int",
+        "hint": "发送前二次压缩的目标上限，超过会降质压缩；填大体积更清晰，填小发送更快",
+        "default": 300
+    },
     "history_keep_days": {
         "description": "签到历史保留天数",
         "type": "int",
