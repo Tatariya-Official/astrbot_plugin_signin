@@ -935,6 +935,7 @@ class MyPlugin(Star):
         """加载角色元数据，构建名称/别名到目录名的映射"""
         self.character_name_map = {}  # name -> folder_name
         self.character_alias_map = {}  # alias -> folder_name
+        self.character_display_map = {}  # folder_name -> fullNameChinese
 
         chars_file = self.plugin_dir / "characters.json"
         if not chars_file.exists():
@@ -958,6 +959,7 @@ class MyPlugin(Star):
                 self.character_name_map[name] = folder
                 if full_name:
                     self.character_name_map[full_name] = folder
+                    self.character_display_map[folder] = full_name
                 for alias in aliases:
                     if alias:
                         self.character_alias_map[alias] = folder
@@ -1172,7 +1174,7 @@ class MyPlugin(Star):
         if self.img_dir.exists():
             self.characters = [
                 d.name for d in self.img_dir.iterdir()
-                if d.is_dir() and (d / "ok.png").exists()
+                if d.is_dir() and ((d / "ok.png").exists() or any(f.is_file() and f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and f.name not in ("ok.png", "yi.png", "ji.png") for f in d.iterdir()))
             ]
         else:
             self.characters = []
@@ -1642,6 +1644,79 @@ class MyPlugin(Star):
         event.stop_event()
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE | filter.EventMessageType.PRIVATE_MESSAGE)
+    async def fav_character_handler(self, event: AstrMessageEvent):
+        """签到角色指令：设置签到角色 <角色> / 查看签到角色 / 清除签到角色"""
+        message_text = event.message_str.strip()
+        if (
+            not message_text.startswith("设置签到角色")
+            and message_text != "查看签到角色"
+            and message_text != "清除签到角色"
+        ):
+            return
+
+        user_id = event.get_sender_id()
+        if not user_id:
+            yield event.plain_result("⚠️ 无法获取用户ID，操作失败")
+            event.stop_event()
+            return
+
+        ctx_id = self._get_context_id(event)
+
+        if message_text.startswith("设置签到角色"):
+            query = message_text[len("设置签到角色"):].strip()
+            if not query:
+                yield event.plain_result("⚠️ 请提供角色名，用法：设置签到角色 ena（或中文名/别名）")
+                event.stop_event()
+                return
+            folder = self._resolve_character(query)
+            if not folder:
+                yield event.plain_result(f"⚠️ 未找到角色「{query}」，请确认名称")
+                event.stop_event()
+                return
+            try:
+                fav_folder = folder
+                # 仅当该角色确有可用图片时才保存，避免指向空目录
+                if hasattr(self, "characters") and folder not in self.characters:
+                    yield event.plain_result(f"⚠️ 角色「{query}」暂无可用图片，无法设为偏好")
+                    event.stop_event()
+                    return
+                if await asyncio.to_thread(self.db.set_fav_character, ctx_id, user_id, fav_folder):
+                    display = getattr(self, "character_display_map", {}).get(folder, folder)
+                    yield event.plain_result(f"✅ 签到角色已设置为：{display}。以后直接发送「签到」即可，临时想换角色可发送「签到 <角色名>」")
+                else:
+                    yield event.plain_result("⚠️ 设置失败，请稍后重试")
+            except Exception as e:
+                logger.error(f"❌ 设置签到角色失败: {e}")
+                yield event.plain_result("⚠️ 设置失败，请稍后重试")
+            event.stop_event()
+            return
+
+        if message_text == "查看签到角色":
+            try:
+                fav = await asyncio.to_thread(self.db.get_fav_character, ctx_id, user_id)
+            except Exception as e:
+                logger.error(f"❌ 获取签到角色失败: {e}")
+                yield event.plain_result("⚠️ 获取失败，请稍后重试")
+                event.stop_event()
+                return
+            if fav:
+                display = getattr(self, "character_display_map", {}).get(fav, fav)
+                yield event.plain_result(f"🎭 当前签到角色：{display}")
+            else:
+                yield event.plain_result("🎭 尚未设置签到角色，发送「设置签到角色 <角色名>」即可")
+            event.stop_event()
+            return
+
+        # 清除签到角色
+        try:
+            ok = await asyncio.to_thread(self.db.set_fav_character, ctx_id, user_id, "")
+        except Exception as e:
+            logger.error(f"❌ 清除签到角色失败: {e}")
+            ok = False
+        yield event.plain_result("✅ 签到角色已清除" if ok else "⚠️ 清除失败，请稍后重试")
+        event.stop_event()
+
+    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE | filter.EventMessageType.PRIVATE_MESSAGE)
     async def listen_signin(self, event: AstrMessageEvent):
         message_text = event.message_str.strip()
         sign_in_cmd = self.config.get('sign_in_command', '签到')
@@ -1787,10 +1862,20 @@ class MyPlugin(Star):
                 logger.warning(f"获取推荐歌曲失败: {e}")
                 songs = None
 
-        # 选择角色：用户指定 > 随机
+        # 选择角色：本次指定（签到 <角色>）> 签到角色 > 随机
+        favorite_character = ""
+        if not specified_character:
+            try:
+                favorite_character = await asyncio.to_thread(self.db.get_fav_character, ctx_id, user_id)
+            except Exception as e:
+                logger.warning(f"获取签到角色失败: {e}")
+                favorite_character = ""
         if specified_character and specified_character in self.character_images:
             character = specified_character
             logger.info(f"🎭 使用指定角色: {character}")
+        elif favorite_character and favorite_character in self.character_images:
+            character = favorite_character
+            logger.info(f"🎭 使用签到角色: {character}")
         else:
             character = self._select_random_character()
 
@@ -1839,7 +1924,7 @@ class MyPlugin(Star):
         ui_settings = self.config.get('ui_settings', {})
 
         options = {
-            "quality": 30,
+            "quality": 90,
             "device_scale_factor_level": "high",
             "full_page": True,
             "omit_background": False,
@@ -1887,7 +1972,7 @@ class MyPlugin(Star):
             url = await self.html_render(TMPL, render_data, options=options)
 
             # 二次压缩：移出事件循环，避免同步 Pillow 压缩阻塞整个机器人
-            url = await asyncio.to_thread(self._recompress_image_url, url, 100)
+            url = await asyncio.to_thread(self._recompress_image_url, url, 300)
 
             yield event.image_result(url)
 
@@ -2080,6 +2165,7 @@ class SigninDatabase:
             # 兼容旧库：增量添加 nickname 与 song_id 列
             for table, col, ddl in (
                 ("users", "nickname", "TEXT DEFAULT ''"),
+                ("users", "fav_character", "TEXT DEFAULT ''"),
                 ("daily_signin_state", "song1_id", "TEXT DEFAULT ''"),
                 ("daily_signin_state", "song2_id", "TEXT DEFAULT ''"),
             ):
@@ -2182,6 +2268,27 @@ class SigninDatabase:
             (ctx_id, user_id)
         ).fetchone()
         return row['nickname'] if row and row['nickname'] else ''
+
+    def set_fav_character(self, ctx_id: str, user_id: str, folder: str) -> bool:
+        """设置用户签到角色（folder 为角色目录名，空字符串表示清除）"""
+        with self._get_conn() as conn:
+            user = self._get_or_create_user_on_conn(conn, ctx_id, user_id)
+            if not user:
+                return False
+            conn.execute(
+                "UPDATE users SET fav_character = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (folder, user['id'])
+            )
+            return True
+
+    def get_fav_character(self, ctx_id: str, user_id: str) -> str:
+        """获取用户签到角色目录名，未设置返回空字符串"""
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT fav_character FROM users WHERE ctx_id = ? AND user_id = ?",
+            (ctx_id, user_id)
+        ).fetchone()
+        return row['fav_character'] if row and row['fav_character'] else ''
 
     @staticmethod
     def _compute_streaks_from_dates(dates_asc: list[str], today_date) -> tuple[int, int]:
